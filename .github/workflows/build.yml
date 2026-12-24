@@ -16,35 +16,36 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Tao ma nguon ung dung
+      - name: Tao ma nguon
         run: |
-          mkdir -p app/src/main/java/com/example/myapp app/src/main/assets
+          mkdir -p app/src/main/java/com/example/glasskeyboard app/src/main/res/xml
 
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = 'MyApp'
+          rootProject.name = 'GlassKeyboard'
           include ':app'
           EOF
 
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.7.3' }
           android {
-              namespace 'com.example.myapp'
+              namespace 'com.example.glasskeyboard'
               compileSdk 34
               defaultConfig {
-                  applicationId 'com.example.myapp'
-                  minSdk 24
+                  applicationId 'com.example.glasskeyboard'
+                  minSdk 26
                   targetSdk 34
                   versionCode 1
                   versionName '1.0'
               }
           }
+          tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application android:label="App cua toi"
+              <application android:label="Ban phim Kinh"
                   android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -52,45 +53,416 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
+                  <service android:name=".GlassKeyboard" android:exported="true"
+                      android:label="Ban phim Kinh"
+                      android:permission="android.permission.BIND_INPUT_METHOD">
+                      <intent-filter>
+                          <action android:name="android.view.InputMethod"/>
+                      </intent-filter>
+                      <meta-data android:name="android.view.im" android:resource="@xml/method"/>
+                  </service>
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/example/myapp/MainActivity.java <<'EOF'
-          package com.example.myapp;
+          cat > app/src/main/res/xml/method.xml <<'EOF'
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"/>
+          EOF
+
+          cat > app/src/main/java/com/example/glasskeyboard/Telex.java <<'EOF'
+          package com.example.glasskeyboard;
+
+          public class Telex {
+              static final String[] V = {"aàáảãạ","ăằắẳẵặ","âầấẩẫậ","eèéẻẽẹ","êềếểễệ","iìíỉĩị",
+                  "oòóỏõọ","ôồốổỗộ","ơờớởỡợ","uùúủũụ","ưừứửữự","yỳýỷỹỵ"};
+
+              static boolean vowel(char c) {
+                  for (String r : V) if (r.indexOf(c) >= 0) return true;
+                  return false;
+              }
+
+              static char tone(char c, int t) {
+                  for (String r : V) if (r.indexOf(c) >= 0) return r.charAt(t);
+                  return c;
+              }
+
+              // Tra ve tu moi sau khi go them phim key vao sau word
+              public static String type(String word, char key) {
+                  char k = Character.toLowerCase(key);
+                  StringBuilder b = new StringBuilder();
+                  int t = 0;
+                  for (char c : word.toLowerCase().toCharArray()) {
+                      for (String r : V) if (r.indexOf(c) > 0) t = r.indexOf(c);
+                      b.append(tone(c, 0));
+                  }
+                  int tk = "fsrxj".indexOf(k) + 1;
+                  boolean add = false;
+                  if (tk > 0 || k == 'z') {
+                      boolean has = false;
+                      for (int i = 0; i < b.length(); i++) if (vowel(b.charAt(i))) has = true;
+                      if (!has || (k == 'z' && t == 0)) add = true;
+                      else if (tk == t && tk > 0) { t = 0; add = true; }
+                      else t = tk;
+                  } else if (k == 'd' && b.length() > 0 && b.charAt(0) == 'd') {
+                      b.setCharAt(0, 'đ');
+                  } else if (k == 'd' && b.toString().equals("đ")) {
+                      b.setCharAt(0, 'd'); add = true;
+                  } else if (k == 'a' || k == 'e' || k == 'o') {
+                      char hat = k == 'a' ? 'â' : k == 'e' ? 'ê' : 'ô';
+                      int i = b.length() - 1;
+                      while (i >= 0 && !vowel(b.charAt(i))) i--;
+                      while (i >= 0 && vowel(b.charAt(i)) && b.charAt(i) != k && b.charAt(i) != hat) i--;
+                      if (i >= 0 && b.charAt(i) == k) b.setCharAt(i, hat);
+                      else if (i >= 0 && b.charAt(i) == hat) { b.setCharAt(i, k); add = true; }
+                      else add = true;
+                  } else if (k == 'w') {
+                      String s = b.toString();
+                      int q = s.startsWith("qu") ? 2 : 0;
+                      int uo = s.indexOf("uo", q);
+                      int i;
+                      if (uo >= 0) { b.setCharAt(uo, 'ư'); b.setCharAt(uo + 1, 'ơ'); }
+                      else if ((i = s.indexOf("ươ", q)) >= 0) { b.setCharAt(i, 'u'); b.setCharAt(i + 1, 'o'); add = true; }
+                      else if ((i = s.indexOf("ua", q)) >= 0) b.setCharAt(i, 'ư');
+                      else {
+                          i = s.length() - 1;
+                          while (i >= q && "aouăơư".indexOf(s.charAt(i)) < 0) i--;
+                          if (i < q) add = true;
+                          else {
+                              char c = s.charAt(i);
+                              int p = "aouăơư".indexOf(c);
+                              b.setCharAt(i, "ăơưaou".charAt(p));
+                              if (p > 2) add = true;
+                          }
+                      }
+                  } else add = true;
+                  if (add) b.append(k);
+                  if (t > 0) place(b, t);
+                  // giu chu hoa
+                  for (int i = 0; i < b.length(); i++) {
+                      boolean up = i < word.length() ? Character.isUpperCase(word.charAt(i))
+                              : Character.isUpperCase(key);
+                      if (up) b.setCharAt(i, Character.toUpperCase(b.charAt(i)));
+                  }
+                  return b.toString();
+              }
+
+              static void place(StringBuilder b, int t) {
+                  int n = b.length(), s = 0;
+                  if (b.indexOf("qu") == 0) s = 2;
+                  else if (b.indexOf("gi") == 0 && n > 2 && vowel(b.charAt(2))) s = 2;
+                  while (s < n && !vowel(b.charAt(s))) s++;
+                  int e = s;
+                  while (e < n && vowel(b.charAt(e))) e++;
+                  if (e == s) return;
+                  int p = -1;
+                  for (int i = s; i < e; i++) if ("ăâêôơư".indexOf(b.charAt(i)) >= 0) p = i;
+                  if (p < 0) p = e < n ? e - 1 : (e - s >= 3 ? s + 1 : s);
+                  b.setCharAt(p, tone(b.charAt(p), t));
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/glasskeyboard/GlassKeyboard.java <<'EOF'
+          package com.example.glasskeyboard;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.LinearGradient;
+          import android.graphics.Paint;
+          import android.graphics.RadialGradient;
+          import android.graphics.RectF;
+          import android.graphics.Shader;
+          import android.inputmethodservice.InputMethodService;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.InputType;
+          import android.view.HapticFeedbackConstants;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputConnection;
+          import java.util.ArrayList;
+
+          public class GlassKeyboard extends InputMethodService {
+              boolean vi = true, symbols = false, password = false;
+              int shift = 0; // 0 thuong, 1 hoa 1 chu, 2 khoa hoa
+              Board board;
+
+              @Override
+              public View onCreateInputView() {
+                  board = new Board(this);
+                  return board;
+              }
+
+              @Override
+              public void onStartInputView(EditorInfo info, boolean restarting) {
+                  super.onStartInputView(info, restarting);
+                  int v = info.inputType & InputType.TYPE_MASK_VARIATION;
+                  password = v == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                          || v == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                          || v == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+                  symbols = (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER
+                          || (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_PHONE;
+                  shift = 0;
+                  if (board != null) board.rebuild();
+              }
+
+              void press(String code) {
+                  InputConnection ic = getCurrentInputConnection();
+                  if (ic == null) return;
+                  if (code.equals("SHIFT")) { shift = (shift + 1) % 3; board.invalidate(); }
+                  else if (code.equals("SYM")) { symbols = !symbols; board.rebuild(); }
+                  else if (code.equals("LANG")) { vi = !vi; board.invalidate(); }
+                  else if (code.equals("DEL")) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+                  else if (code.equals("SPACE")) ic.commitText(" ", 1);
+                  else if (code.equals("ENTER")) {
+                      EditorInfo e = getCurrentInputEditorInfo();
+                      int action = e.imeOptions & EditorInfo.IME_MASK_ACTION;
+                      boolean noAction = (e.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0;
+                      if (!noAction && action != EditorInfo.IME_ACTION_NONE
+                              && action != EditorInfo.IME_ACTION_UNSPECIFIED) ic.performEditorAction(action);
+                      else sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+                  } else {
+                      char c = code.charAt(0);
+                      if (shift > 0) c = Character.toUpperCase(c);
+                      if (vi && !password && !symbols && Character.isLetter(c)) telex(ic, c);
+                      else ic.commitText(String.valueOf(c), 1);
+                      if (shift == 1) { shift = 0; board.invalidate(); }
+                  }
+              }
+
+              void telex(InputConnection ic, char c) {
+                  CharSequence before = ic.getTextBeforeCursor(12, 0);
+                  String word = "";
+                  if (before != null) {
+                      int i = before.length();
+                      while (i > 0 && Character.isLetter(before.charAt(i - 1))) i--;
+                      word = before.subSequence(i, before.length()).toString();
+                  }
+                  String out = Telex.type(word, c);
+                  if (out.equals(word + c)) { ic.commitText(String.valueOf(c), 1); return; }
+                  ic.beginBatchEdit();
+                  ic.deleteSurroundingText(word.length(), 0);
+                  ic.commitText(out, 1);
+                  ic.endBatchEdit();
+              }
+
+              static class Key {
+                  String code;
+                  float weight;
+                  RectF r = new RectF();
+                  Key(String code, float weight) { this.code = code; this.weight = weight; }
+              }
+
+              class Board extends View {
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  final ArrayList<ArrayList<Key>> rows = new ArrayList<>();
+                  final Handler handler = new Handler(Looper.getMainLooper());
+                  final float d;
+                  Key down;
+                  final Runnable repeat = new Runnable() {
+                      public void run() {
+                          press("DEL");
+                          handler.postDelayed(this, 50);
+                      }
+                  };
+
+                  Board(Context context) {
+                      super(context);
+                      d = getResources().getDisplayMetrics().density;
+                      rebuild();
+                  }
+
+                  void row(String chars, String left, String right) {
+                      ArrayList<Key> list = new ArrayList<>();
+                      if (left != null) list.add(new Key(left, 1.5f));
+                      for (char c : chars.toCharArray()) list.add(new Key(String.valueOf(c), 1f));
+                      if (right != null) list.add(new Key(right, 1.5f));
+                      rows.add(list);
+                  }
+
+                  void rebuild() {
+                      rows.clear();
+                      row("1234567890", null, null);
+                      if (symbols) {
+                          row("@#₫%&-+()/", null, null);
+                          row("*\"':;!?_=", null, null);
+                          row("~^[]{}<>", null, "DEL");
+                      } else {
+                          row("qwertyuiop", null, null);
+                          row("asdfghjkl", null, null);
+                          row("zxcvbnm", "SHIFT", "DEL");
+                      }
+                      ArrayList<Key> last = new ArrayList<>();
+                      last.add(new Key("SYM", 1.5f));
+                      last.add(new Key("LANG", 1.2f));
+                      last.add(new Key(",", 1f));
+                      last.add(new Key("SPACE", 4f));
+                      last.add(new Key(".", 1f));
+                      last.add(new Key("ENTER", 1.5f));
+                      rows.add(last);
+                      invalidate();
+                  }
+
+                  @Override
+                  protected void onMeasure(int w, int h) {
+                      setMeasuredDimension(MeasureSpec.getSize(w), (int) (290 * d));
+                  }
+
+                  String label(String code) {
+                      if (code.equals("SHIFT")) return shift == 2 ? "⇪" : shift == 1 ? "⬆" : "⇧";
+                      if (code.equals("DEL")) return "⌫";
+                      if (code.equals("ENTER")) return "⏎";
+                      if (code.equals("SYM")) return symbols ? "ABC" : "?123";
+                      if (code.equals("LANG")) return vi ? "VI" : "EN";
+                      if (code.equals("SPACE")) return vi ? "Tiếng Việt" : "English";
+                      return shift > 0 && !symbols ? code.toUpperCase() : code;
+                  }
+
+                  void blob(Canvas c, float x, float y, float r, int color) {
+                      p.setShader(new RadialGradient(x, y, r, color, color & 0x00FFFFFF, Shader.TileMode.CLAMP));
+                      c.drawCircle(x, y, r, p);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float w = getWidth(), h = getHeight();
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFF000000);
+                      p.setShader(new LinearGradient(0, 0, w, h, 0xFF1B2A5A, 0xFF3A1B5C, Shader.TileMode.CLAMP));
+                      c.drawRect(0, 0, w, h, p);
+                      blob(c, w * 0.15f, h * 0.25f, w * 0.45f, 0xCC00C2FF);
+                      blob(c, w * 0.85f, h * 0.45f, w * 0.45f, 0xCCFF4FA3);
+                      blob(c, w * 0.40f, h * 0.95f, w * 0.45f, 0xAA7CFFB2);
+
+                      float rowH = (h - 8 * d) / rows.size();
+                      for (int i = 0; i < rows.size(); i++) {
+                          float total = 0;
+                          for (Key k : rows.get(i)) total += k.weight;
+                          float unit = (w - 6 * d) / Math.max(total, 10f);
+                          float x = (w - unit * total) / 2;
+                          for (Key k : rows.get(i)) {
+                              k.r.set(x + 2.5f * d, 4 * d + i * rowH + 3 * d,
+                                      x + unit * k.weight - 2.5f * d, 4 * d + (i + 1) * rowH - 3 * d);
+                              x += unit * k.weight;
+                              drawKey(c, k);
+                          }
+                      }
+                  }
+
+                  void drawKey(Canvas c, Key k) {
+                      boolean on = k == down;
+                      RectF r = new RectF(k.r);
+                      if (on) r.inset(-2 * d, -2 * d);
+                      float round = 12 * d;
+                      // than kinh
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFF000000);
+                      p.setShader(new LinearGradient(0, r.top, 0, r.bottom,
+                              on ? 0xB0FFFFFF : 0x55FFFFFF, on ? 0x70FFFFFF : 0x1EFFFFFF, Shader.TileMode.CLAMP));
+                      c.drawRoundRect(r, round, round, p);
+                      // vien phan chieu anh sang
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(1.2f * d);
+                      p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
+                              new int[]{0xE6FFFFFF, 0x20FFFFFF, 0x80FFFFFF}, null, Shader.TileMode.CLAMP));
+                      c.drawRoundRect(r, round, round, p);
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFFFFFFFF);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize((k.code.length() == 1 ? 21 : 15) * d);
+                      c.drawText(label(k.code), r.centerX(), r.centerY() - (p.ascent() + p.descent()) / 2, p);
+                  }
+
+                  void release() {
+                      handler.removeCallbacks(repeat);
+                      down = null;
+                      invalidate();
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      int a = e.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
+                          int i = e.getActionIndex();
+                          float x = e.getX(i), y = e.getY(i);
+                          for (ArrayList<Key> list : new ArrayList<>(rows))
+                              for (Key k : list)
+                                  if (k.r.contains(x, y)) {
+                                      release();
+                                      down = k;
+                                      performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                                      press(k.code);
+                                      if (k.code.equals("DEL")) handler.postDelayed(repeat, 400);
+                                      invalidate();
+                                      return true;
+                                  }
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL
+                              || a == MotionEvent.ACTION_POINTER_UP) release();
+                      return true;
+                  }
+
+                  @Override
+                  protected void onDetachedFromWindow() {
+                      handler.removeCallbacks(repeat);
+                      super.onDetachedFromWindow();
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/glasskeyboard/MainActivity.java <<'EOF'
+          package com.example.glasskeyboard;
 
           import android.app.Activity;
+          import android.content.Intent;
           import android.os.Bundle;
-          import android.webkit.WebView;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
 
           public class MainActivity extends Activity {
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
-                  WebView web = new WebView(this);
-                  web.getSettings().setJavaScriptEnabled(true);
-                  web.getSettings().setDomStorageEnabled(true);
-                  web.loadUrl("file:///android_asset/index.html");
-                  setContentView(web);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(40, 80, 40, 40);
+
+                  Button enable = new Button(this);
+                  enable.setText("1. Bật bàn phím Kính");
+                  enable.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
+                      }
+                  });
+                  box.addView(enable);
+
+                  Button pick = new Button(this);
+                  pick.setText("2. Chọn bàn phím Kính");
+                  pick.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker();
+                      }
+                  });
+                  box.addView(pick);
+
+                  EditText test = new EditText(this);
+                  test.setHint("3. Gõ thử ở đây");
+                  box.addView(test);
+                  setContentView(box);
               }
           }
-          EOF
-
-          cat > app/src/main/assets/index.html <<'EOF'
-          <!doctype html>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <body style="font-family:sans-serif;text-align:center;padding-top:80px">
-            <h1>Xin chào!</h1>
-            <p>Ứng dụng đầu tiên của bạn.</p>
-            <button style="font-size:24px;padding:16px 32px"
-              onclick="this.textContent = ++this.dataset.n + ' lần'" data-n="0">Bấm thử</button>
-          </body>
           EOF
 
       - run: gradle assembleDebug
 
       - uses: actions/upload-artifact@v6
         with:
-          name: MyApp-apk
+          name: BanPhimKinh-apk
           path: app/build/outputs/apk/debug/app-debug.apk
