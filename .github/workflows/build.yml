@@ -36,8 +36,8 @@ jobs:
                   applicationId 'com.example.glasskeyboard'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
           }
           tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
@@ -166,6 +166,13 @@ jobs:
           package com.example.glasskeyboard;
 
           import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapShader;
+          import android.graphics.Matrix;
+          import android.graphics.RuntimeShader;
+          import android.os.Build;
+          import android.os.SystemClock;
           import android.graphics.Canvas;
           import android.graphics.LinearGradient;
           import android.graphics.Paint;
@@ -205,7 +212,11 @@ jobs:
                   symbols = (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER
                           || (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_PHONE;
                   shift = 0;
-                  if (board != null) board.rebuild();
+                  if (board != null) {
+                      board.load();
+                      board.rebuild();
+                      board.requestLayout();
+                  }
               }
 
               void press(String code) {
@@ -255,12 +266,36 @@ jobs:
                   Key(String code, float weight) { this.code = code; this.weight = weight; }
               }
 
+              // Thau kinh: mep phim be cong nen phia duoi (can Android 13+)
+              static final String LENS =
+                  "uniform shader bg;"
+                  + "uniform float2 c; uniform float2 hs; uniform float rad; uniform float bend; uniform float lit;"
+                  + "float sd(float2 p) { float2 q = abs(p) - hs + rad;"
+                  + "  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad; }"
+                  + "half4 main(float2 xy) {"
+                  + "  float2 p = xy - c; float d = sd(p);"
+                  + "  float2 n = float2(sd(p + float2(1.0, 0.0)) - sd(p - float2(1.0, 0.0)),"
+                  + "                    sd(p + float2(0.0, 1.0)) - sd(p - float2(0.0, 1.0)));"
+                  + "  n = n / max(length(n), 0.001);"
+                  + "  float e = clamp(1.0 + d / (rad * 1.3), 0.0, 1.0); float k = e * e;"
+                  + "  float2 s = c + p * 0.9 - n * k * bend;"
+                  + "  float2 ca = n * k * bend * 0.18;"
+                  + "  half3 col = half3(bg.eval(s - ca).r, bg.eval(s).g, bg.eval(s + ca).b);"
+                  + "  float rim = pow(e, 5.0) * (0.2 + 0.8 * abs(dot(n, float2(-0.6, -0.8))));"
+                  + "  col += half3(half(lit + rim * 0.55));"
+                  + "  return half4(col, 1.0); }";
+
               class Board extends View {
                   final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                   final ArrayList<ArrayList<Key>> rows = new ArrayList<>();
                   final Handler handler = new Handler(Looper.getMainLooper());
                   final float d;
                   Key down;
+                  Bitmap bg;
+                  BitmapShader bgShader;
+                  RuntimeShader lens;
+                  final Matrix drift = new Matrix();
+                  float glass = 0.08f, tall = 1f, dx, dy;
                   final Runnable repeat = new Runnable() {
                       public void run() {
                           press("DEL");
@@ -271,7 +306,17 @@ jobs:
                   Board(Context context) {
                       super(context);
                       d = getResources().getDisplayMetrics().density;
+                      if (Build.VERSION.SDK_INT >= 33) {
+                          try { lens = new RuntimeShader(LENS); } catch (RuntimeException e) { lens = null; }
+                      }
+                      load();
                       rebuild();
+                  }
+
+                  void load() {
+                      SharedPreferences s = getSharedPreferences("kinh", MODE_PRIVATE);
+                      glass = s.getInt("glass", 25) / 300f;
+                      tall = (s.getInt("tall", 20) + 80) / 100f;
                   }
 
                   void row(String chars, String left, String right) {
@@ -307,7 +352,7 @@ jobs:
 
                   @Override
                   protected void onMeasure(int w, int h) {
-                      setMeasuredDimension(MeasureSpec.getSize(w), (int) (290 * d));
+                      setMeasuredDimension(MeasureSpec.getSize(w), (int) ((270 * tall + 44) * d));
                   }
 
                   String label(String code) {
@@ -326,54 +371,110 @@ jobs:
                   }
 
                   @Override
-                  protected void onDraw(Canvas c) {
-                      float w = getWidth(), h = getHeight();
+                  protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+                      int pad = (int) (30 * d);
+                      bg = Bitmap.createBitmap(w + 2 * pad, h + 2 * pad, Bitmap.Config.ARGB_8888);
+                      Canvas c = new Canvas(bg);
+                      float bw = bg.getWidth(), bh = bg.getHeight();
                       p.setStyle(Paint.Style.FILL);
                       p.setColor(0xFF000000);
-                      p.setShader(new LinearGradient(0, 0, w, h, 0xFF1B2A5A, 0xFF3A1B5C, Shader.TileMode.CLAMP));
-                      c.drawRect(0, 0, w, h, p);
-                      blob(c, w * 0.15f, h * 0.25f, w * 0.45f, 0xCC00C2FF);
-                      blob(c, w * 0.85f, h * 0.45f, w * 0.45f, 0xCCFF4FA3);
-                      blob(c, w * 0.40f, h * 0.95f, w * 0.45f, 0xAA7CFFB2);
+                      p.setShader(new LinearGradient(0, 0, bw, bh, 0xFF33506E, 0xFF4A3F72, Shader.TileMode.CLAMP));
+                      c.drawRect(0, 0, bw, bh, p);
+                      blob(c, bw * 0.10f, bh * 0.20f, bw * 0.40f, 0xEE00D5FF);
+                      blob(c, bw * 0.90f, bh * 0.35f, bw * 0.45f, 0xEEFF5CA8);
+                      blob(c, bw * 0.45f, bh * 0.90f, bw * 0.45f, 0xDD5CFFB0);
+                      blob(c, bw * 0.55f, bh * 0.35f, bw * 0.30f, 0xCCFFC14D);
+                      // vach cheo de thay ro khuc xa
+                      p.setShader(null);
+                      p.setColor(0x38FFFFFF);
+                      p.setStrokeWidth(5 * d);
+                      for (float x = -bh; x < bw; x += 34 * d) c.drawLine(x, bh, x + bh, 0, p);
+                      bgShader = new BitmapShader(bg, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                  }
 
-                      float rowH = (h - 8 * d) / rows.size();
+                  void glassShape(Canvas c, RectF r, float round, float bend, float lit) {
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFF000000);
+                      if (lens != null) {
+                          lens.setInputShader("bg", bgShader);
+                          lens.setFloatUniform("c", r.centerX(), r.centerY());
+                          lens.setFloatUniform("hs", r.width() / 2, r.height() / 2);
+                          lens.setFloatUniform("rad", round);
+                          lens.setFloatUniform("bend", bend);
+                          lens.setFloatUniform("lit", lit);
+                          p.setShader(lens);
+                          c.drawRoundRect(r, round, round, p);
+                      } else {
+                          // may cu: phong to nen ben trong phim
+                          Matrix m = new Matrix(drift);
+                          m.postScale(1.18f, 1.18f, r.centerX(), r.centerY());
+                          bgShader.setLocalMatrix(m);
+                          p.setShader(bgShader);
+                          c.drawRoundRect(r, round, round, p);
+                          bgShader.setLocalMatrix(drift);
+                          p.setShader(null);
+                          p.setColor((int) (lit * 255 + 20) << 24 | 0xFFFFFF);
+                          c.drawRoundRect(r, round, round, p);
+                      }
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(1.1f * d);
+                      p.setColor(0xFF000000);
+                      p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
+                              new int[]{0xF0FFFFFF, 0x18FFFFFF, 0x90FFFFFF}, null, Shader.TileMode.CLAMP));
+                      c.drawRoundRect(r, round, round, p);
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                  }
+
+                  void text(Canvas c, String s, float x, float y, float size) {
+                      p.setShader(null);
+                      p.setColor(0xFFFFFFFF);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize(size * d);
+                      p.setShadowLayer(3 * d, 0, d, 0x80000000);
+                      c.drawText(s, x, y - (p.ascent() + p.descent()) / 2, p);
+                      p.clearShadowLayer();
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float w = getWidth(), h = getHeight(), top = 44 * d;
+                      double t = SystemClock.uptimeMillis() / 2500.0;
+                      dx = (float) Math.sin(t) * 26 * d;
+                      dy = (float) Math.cos(t * 0.8) * 22 * d;
+                      drift.setTranslate(dx - 30 * d, dy - 30 * d);
+                      bgShader.setLocalMatrix(drift);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFF000000);
+                      p.setShader(bgShader);
+                      c.drawRect(0, 0, w, h, p);
+                      text(c, "Liquid Kính", w / 2, top / 2, 14);
+
+                      float rowH = (h - top - 6 * d) / rows.size();
                       for (int i = 0; i < rows.size(); i++) {
                           float total = 0;
                           for (Key k : rows.get(i)) total += k.weight;
                           float unit = (w - 6 * d) / Math.max(total, 10f);
                           float x = (w - unit * total) / 2;
                           for (Key k : rows.get(i)) {
-                              k.r.set(x + 2.5f * d, 4 * d + i * rowH + 3 * d,
-                                      x + unit * k.weight - 2.5f * d, 4 * d + (i + 1) * rowH - 3 * d);
+                              k.r.set(x + 2.5f * d, top + i * rowH + 3 * d,
+                                      x + unit * k.weight - 2.5f * d, top + (i + 1) * rowH - 3 * d);
                               x += unit * k.weight;
-                              drawKey(c, k);
+                              RectF r = new RectF(k.r);
+                              if (k == down) r.inset(-3 * d, -3 * d);
+                              glassShape(c, r, 13 * d, 16 * d, k == down ? glass + 0.18f : glass);
+                              text(c, label(k.code), r.centerX(), r.centerY(), k.code.length() == 1 ? 22 : 15);
                           }
                       }
-                  }
-
-                  void drawKey(Canvas c, Key k) {
-                      boolean on = k == down;
-                      RectF r = new RectF(k.r);
-                      if (on) r.inset(-2 * d, -2 * d);
-                      float round = 12 * d;
-                      // than kinh
-                      p.setStyle(Paint.Style.FILL);
-                      p.setColor(0xFF000000);
-                      p.setShader(new LinearGradient(0, r.top, 0, r.bottom,
-                              on ? 0xB0FFFFFF : 0x55FFFFFF, on ? 0x70FFFFFF : 0x1EFFFFFF, Shader.TileMode.CLAMP));
-                      c.drawRoundRect(r, round, round, p);
-                      // vien phan chieu anh sang
-                      p.setStyle(Paint.Style.STROKE);
-                      p.setStrokeWidth(1.2f * d);
-                      p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
-                              new int[]{0xE6FFFFFF, 0x20FFFFFF, 0x80FFFFFF}, null, Shader.TileMode.CLAMP));
-                      c.drawRoundRect(r, round, round, p);
-                      p.setShader(null);
-                      p.setStyle(Paint.Style.FILL);
-                      p.setColor(0xFFFFFFFF);
-                      p.setTextAlign(Paint.Align.CENTER);
-                      p.setTextSize((k.code.length() == 1 ? 21 : 15) * d);
-                      c.drawText(label(k.code), r.centerX(), r.centerY() - (p.ascent() + p.descent()) / 2, p);
+                      // bong bong phong to phia tren phim dang bam
+                      if (down != null && down.code.length() == 1) {
+                          float cx = Math.max(32 * d, Math.min(w - 32 * d, down.r.centerX()));
+                          float cy = Math.max(34 * d, down.r.top - 36 * d);
+                          RectF bubble = new RectF(cx - 30 * d, cy - 32 * d, cx + 30 * d, cy + 32 * d);
+                          glassShape(c, bubble, 30 * d, 28 * d, glass + 0.06f);
+                          text(c, label(down.code), cx, cy, 34);
+                      }
+                      postInvalidateDelayed(40);
                   }
 
                   void release() {
@@ -418,6 +519,7 @@ jobs:
 
           import android.app.Activity;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.os.Bundle;
           import android.provider.Settings;
           import android.view.View;
@@ -425,8 +527,29 @@ jobs:
           import android.widget.Button;
           import android.widget.EditText;
           import android.widget.LinearLayout;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
 
           public class MainActivity extends Activity {
+              void slider(LinearLayout box, String title, final String key, int def, int max) {
+                  final SharedPreferences s = getSharedPreferences("kinh", MODE_PRIVATE);
+                  TextView label = new TextView(this);
+                  label.setText(title);
+                  label.setPadding(0, 40, 0, 10);
+                  box.addView(label);
+                  SeekBar bar = new SeekBar(this);
+                  bar.setMax(max);
+                  bar.setProgress(s.getInt(key, def));
+                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar b, int value, boolean user) {
+                          s.edit().putInt(key, value).apply();
+                      }
+                      public void onStartTrackingTouch(SeekBar b) { }
+                      public void onStopTrackingTouch(SeekBar b) { }
+                  });
+                  box.addView(bar);
+              }
+
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
@@ -455,6 +578,8 @@ jobs:
                   EditText test = new EditText(this);
                   test.setHint("3. Gõ thử ở đây");
                   box.addView(test);
+                  slider(box, "Độ trắng của kính (kéo trái = trong hơn)", "glass", 25, 100);
+                  slider(box, "Chiều cao bàn phím", "tall", 20, 45);
                   setContentView(box);
               }
           }
